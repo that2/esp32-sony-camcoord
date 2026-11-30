@@ -1,256 +1,131 @@
-#include <Arduino.h>
-#include <BLEDevice.h>
+// ESP32 BLE remote + geotagger for Sony cameras (ZV-1F).
+//
+// - Fires the shutter on MAVLink trigger commands from an ArduPilot FC.
+// - Streams the FC's GPS position/time to the camera's location service so
+//   photos are geotagged in EXIF (CamCoord approach, Sony DD00 service).
+//
+// LED status:
+//   red    - looking for the camera
+//   blue   - camera connected, no fresh GPS fix to send
+//   green  - camera connected and receiving location
+//   white  - short flash after each shot
 #include <Adafruit_NeoPixel.h>
-#define NEOPIXEL_PIN 4
-#define NEOPIXEL_COUNT 8
-#define TRIGGER_PIN 13
-// Please enter your camera bluetooth name. My Sony A7IV name is:
-#define bleServerName "ZV-1F"
+#include <Arduino.h>
 
-Adafruit_NeoPixel pixel(NEOPIXEL_COUNT, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800); // Neopixel definition
+#include "config.h"
+#include "mavlink_link.h"
+#include "sony_camera.h"
 
-uint8_t PRESS_TO_FOCUS[] = {0x01, 0x07};
-uint8_t TAKE_PICTURE[] = {0x01, 0x09};
-uint8_t SHUTTER_RELEASED[] = {0x01, 0x06};
-uint8_t HOLD_FOCUS[] = {0x01, 0x08};
+namespace {
 
-volatile bool triggerPhoto = false;
-static BLEAddress *pServerAddress;
-static boolean doPairing = false;
-static boolean doConnect = false;
-static boolean connected = false;
-BLERemoteCharacteristic* remoteCommand;
-BLERemoteCharacteristic* remoteNotify;
+Adafruit_NeoPixel pixels(NEOPIXEL_COUNT, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
+SonyCamera camera;
 
-//INTERRUPCION En Trigger
-void IRAM_ATTR onTrigger() {
-  triggerPhoto = true;
+uint32_t lastLocationSentMs = 0;
+uint32_t lastFixSentRxMs = 0;  // rxMs of the fix last sent to the camera
+uint32_t flashUntilMs = 0;
+uint32_t currentColor = 0xFFFFFFFF;
+
+#if ENABLE_GPIO_TRIGGER
+volatile bool gpioTrigger = false;
+void IRAM_ATTR onTriggerPin() { gpioTrigger = true; }
+#endif
+
+void setColor(uint32_t color) {
+  if (color == currentColor) return;  // show() blocks interrupts; skip no-ops
+  currentColor = color;
+  pixels.fill(color);
+  pixels.show();
 }
 
-//NEOPIXEL color function
-void setLEDColor(uint8_t r, uint8_t g, uint8_t b) {
-  for (int i = 0; i < NEOPIXEL_COUNT; i++) {
-    pixel.setPixelColor(i, pixel.Color(r, g, b));
-  }
-  pixel.show();
+// Send the latest fix to the camera. With onlyIfNew, skip if this exact fix
+// was already sent (used right before a shot to keep latency low).
+bool pushLocation(bool onlyIfNew) {
+  if (!camera.hasLocationService()) return false;
+  mav::GeoFix fix;
+  if (!mav::latestFix(fix)) return false;
+  const uint32_t now = millis();
+  if (now - fix.rxMs > LOCATION_MAX_AGE_MS) return false;
+  if (onlyIfNew && fix.rxMs == lastFixSentRxMs) return true;
+
+  // Advance the fix timestamp to "now" so the camera clock stays accurate.
+  uint64_t utcNow = fix.utcUsec + (uint64_t)(now - fix.rxMs) * 1000ULL;
+  sony::Location loc{fix.latE7, fix.lonE7, sony::utcFromEpochUsec(utcNow)};
+  camera.sendLocation(loc, CAMERA_TZ_OFFSET_MIN, CAMERA_DST_OFFSET_MIN);
+  lastFixSentRxMs = fix.rxMs;
+  lastLocationSentMs = now;
+  return true;
 }
 
-//NEOPIXEL FLASH WHITE
-void flashWhite() {
-  setLEDColor(255, 255, 255);
-  delay(200);
-  setLEDColor(0, 0, 0);
-  delay(100);
-  setLEDColor(0, 255, 0);  // vuelve a 🟢
+bool locationFresh() {
+  return camera.hasLocationService() &&
+         millis() - lastLocationSentMs < 2 * LOCATION_UPDATE_INTERVAL_MS + 500;
 }
 
-// helper function for print debug
-void printHex(uint8_t* data, size_t length) {
-  for (size_t i = 0; i < length; i++) {
-    if (data[i] < 0x10) {
-      Serial.print("0x0");
-    } else {
-      Serial.print("0x");
-    }
-    Serial.print(data[i], HEX);
-    if (i < length - 1) {
-      Serial.print(" ");
-    }
-  }
+void takePicture() {
+  pushLocation(true);  // make sure the camera has the newest position
+  camera.shoot();
+  Serial.println("CAM: picture taken");
+  flashUntilMs = millis() + 150;
 }
 
-static void commandNotifyCallback(BLERemoteCharacteristic* pBLERemoteCharacteristic, 
-                                        uint8_t* pData, size_t length, bool isNotify) {
-  Serial.print("Received from command channel: ");
-  printHex(pData, length);
-  if (isNotify) {
-    Serial.println (" - notify");
+void updateLed() {
+  if ((int32_t)(flashUntilMs - millis()) > 0) {
+    setColor(pixels.Color(255, 255, 255));
+  } else if (!camera.isConnected()) {
+    setColor(pixels.Color(255, 0, 0));
+  } else if (locationFresh()) {
+    setColor(pixels.Color(0, 255, 0));
   } else {
-    Serial.println (" - not notify");
+    setColor(pixels.Color(0, 0, 255));
   }
 }
 
-static void notifyNotifyCallback(BLERemoteCharacteristic* pBLERemoteCharacteristic, 
-                                        uint8_t* pData, size_t length, bool isNotify) {
-  Serial.print("Received from notify channel: ");
-  printHex(pData, length);
-  if (isNotify) {
-    Serial.println (" - notify");
-  } else {
-    Serial.println (" - not notify");
-  }
-}
-
-
-class MyAdvertisedDeviceCallbacks: public BLEAdvertisedDeviceCallbacks {
-  void onResult(BLEAdvertisedDevice advertisedDevice) {
-    Serial.print("BLE: something found: ");
-    Serial.println(advertisedDevice.getName().c_str());
-    if (advertisedDevice.getName() == bleServerName) { //Check if the name of the advertiser matches
-      advertisedDevice.getScan()->stop(); //Scan can be stopped, we found what we are looking for
-      pServerAddress = new BLEAddress(advertisedDevice.getAddress()); //Address of advertiser is the one we need
-      Serial.println("Camera found. Connecting!");
-      Serial.print("Payload: ");
-      printHex(advertisedDevice.getPayload(), advertisedDevice.getPayloadLength());
-      Serial.println("");
-      auto data = advertisedDevice.getPayload();
-      for (size_t i = 1; i < advertisedDevice.getPayloadLength(); i++) {
-        if (data[i-1] == 0x22) {
-          if ((data[i] & 0x40) == 0x40 && (data[i] & 0x02) == 0x02) {
-            Serial.println("Camera is ready to paring");
-            doPairing = true;
-          } else {
-            doConnect = true;
-            Serial.println("Camera is not ready to paring, but try to connect");
-          }
-        }
-      }
-    }
-  }
-};
-
-class MyClientCallback : public BLEClientCallbacks {
-  void onConnect(BLEClient* pclient) {
-    Serial.println("Connected");
-  }
-
-  void onDisconnect(BLEClient* pclient) {
-    connected = false;
-    setLEDColor(255, 0, 0);  // 🔴 Desconectado
-    Serial.println("Disconnected");
-  }
-};
-
-// Conn
-bool connectToServer(BLEAddress pAddress) {
-   BLEClient* pClient = BLEDevice::createClient();
-   pClient->setClientCallbacks(new MyClientCallback());
- 
-  // Connect to the remove BLE Server.
-  if (pClient->connect(pAddress)) {
-    Serial.println(" - Connected to server");
-    doPairing = false;
-    doConnect = false;
-
-    BLERemoteService* pRemoteService = pClient->getService("8000FF00-FF00-FFFF-FFFF-FFFFFFFFFFFF");
-    if (pRemoteService == nullptr) {
-      Serial.print("Failed to find our service UUID");
-      return false;
-    }
-
-    remoteCommand = pRemoteService->getCharacteristic(BLEUUID((uint16_t)0xFF01));
-    remoteNotify = pRemoteService->getCharacteristic(BLEUUID((uint16_t)0xFF02));
-
-    if (remoteCommand == nullptr) {
-      Serial.println("Failed to find our characteristic command");
-      return false;
-    }
-
-    if (remoteNotify == nullptr) {
-      Serial.println("Failed to find our characteristic notify");
-      return false;
-    }
-    Serial.println("Camera BLE service and characteristic found");
-
-    remoteCommand->registerForNotify(commandNotifyCallback);
-    remoteNotify->registerForNotify(notifyNotifyCallback);
-
-    connected = true;
-    setLEDColor(0, 255, 0);  // 🟢 Conectado correctamente
-
-    return true;
-  } else {
-    Serial.println(" - fail to BLE connect");
-    return false;
-  }
-
-}
-
-// Accept any pair request from Camera
-class MySecurityCallbacks: public BLESecurityCallbacks {
-
-  uint32_t onPassKeyRequest(){
-    Serial.println("PassKeyRequest");
-    return 123456;
-  }
-
-  void onPassKeyNotify(uint32_t pass_key){
-    Serial.print("The passkey Notify number:");
-    Serial.println(pass_key);
-  }
-
-  bool onSecurityRequest(){
-    Serial.println("SecurityRequest");
-    return true;
-  }
-
-  void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl){
-    Serial.println("Authentication Complete");
-    if(cmpl.success){
-      Serial.println("Pairing success");
-    }else{
-      Serial.println("Pairing failed");
-    }
-  }
-
-  bool onConfirmPIN(uint32_t pin) {
-    return true;
-  }
-};
-
-
-void pairOrConnect() {
-  BLEScan* pBLEScan = BLEDevice::getScan();
-  pBLEScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks());
-  pBLEScan->setActiveScan(true);
-  Serial.println("BLE: Looking for camera");
-  pBLEScan->start(30);
-  Serial.println("BLE: end of searching");
-}
-
+}  // namespace
 
 void setup() {
-  Serial.begin(115200);  // default boot baudrate
-  pixel.begin();
-  pixel.setBrightness(80); // Brightness definition
-  setLEDColor(255, 0, 0);  // 🔴 Estado inicial: no conectado
-  esp_log_level_set("*", ESP_LOG_VERBOSE); // verbose logs
-  
+  Serial.begin(115200);
+  pixels.begin();
+  pixels.setBrightness(NEOPIXEL_BRIGHTNESS);
+  updateLed();
+
+#if ENABLE_GPIO_TRIGGER
   pinMode(TRIGGER_PIN, INPUT_PULLDOWN);
-  
-  //Init BLE device
-  BLEDevice::init("EZM Cam Trigger");
-  BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT);
-  BLEDevice::setSecurityCallbacks(new MySecurityCallbacks());
- 
-  // Retrieve a Scanner and set the callback we want to use to be informed when we
-  // have detected a new device.  Specify that we want active scanning and start the
-  // scan to run for 30 seconds.
-  pairOrConnect();
-  attachInterrupt(digitalPinToInterrupt(TRIGGER_PIN), onTrigger, RISING);
+  attachInterrupt(digitalPinToInterrupt(TRIGGER_PIN), onTriggerPin, RISING);
+#endif
+
+  camera.begin(DEVICE_BLE_NAME, CAMERA_BLE_NAME);
+  mav::begin();
 }
 
 void loop() {
-  if (doPairing || doConnect) {
-    connectToServer(*pServerAddress);
+  updateLed();
+
+  if (!camera.isConnected()) {
+    mav::setCameraReady(false);
+#if ENABLE_GPIO_TRIGGER
+    gpioTrigger = false;
+#endif
+    if (camera.cameraFound()) {
+      if (camera.connect()) mav::setCameraReady(true);
+    } else if (!camera.isScanning()) {
+      camera.startScan(BLE_SCAN_SECONDS);
+    }
+    delay(10);
+    return;
   }
 
- 
-  if (connected) {
-    if (triggerPhoto){
-      triggerPhoto = false;
-      Serial.println("BLE: take photo");
-      flashWhite();  // ⚪️ Indicador de que se tomó la foto
-      remoteCommand->writeValue(PRESS_TO_FOCUS, 2, true);
-      delay(100);
-      remoteCommand->writeValue(TAKE_PICTURE, 2, true);
-      delay(100);
-      remoteCommand->writeValue(SHUTTER_RELEASED, 2, true);
-      delay(100);
-      remoteCommand->writeValue(HOLD_FOCUS, 2, true);
-      delay(100);
-    }
-  } else {
-    pairOrConnect();
+  bool trigger = mav::takeTrigger();
+#if ENABLE_GPIO_TRIGGER
+  if (gpioTrigger) {
+    gpioTrigger = false;
+    trigger = true;
   }
+#endif
+  if (trigger) {
+    takePicture();
+  } else if (millis() - lastLocationSentMs >= LOCATION_UPDATE_INTERVAL_MS) {
+    pushLocation(false);
+  }
+  delay(5);
 }
