@@ -18,13 +18,20 @@ Based on [coral/freemote](https://github.com/coral/freemote) (remote-control pro
 
 ## Hardware
 
-| ESP32 pin | Connects to |
-|---|---|
-| GPIO16 (UART2 RX) | FC telemetry port **TX** |
-| GPIO17 (UART2 TX) | FC telemetry port **RX** |
-| GND | FC GND |
-| GPIO4 | NeoPixel strip DIN (8 LEDs) |
-| GPIO13 | Optional hardware trigger input (off by default; see `ENABLE_GPIO_TRIGGER`) |
+Board: **Seeed Studio XIAO ESP32-C6**. It uses Arduino core 3.x through the
+[pioarduino](https://github.com/pioarduino/platform-espressif32) PlatformIO platform; the
+BLE library runs on the NimBLE stack on this chip.
+
+| XIAO pin | GPIO | Connects to |
+|---|---|---|
+| D7 (RX) | 17 | FC telemetry port **TX** |
+| D6 (TX) | 16 | FC telemetry port **RX** |
+| GND | | FC GND |
+| D0 | 0 | NeoPixel strip DIN (8 LEDs) |
+| D1 | 1 | Optional hardware trigger input (off by default; see `ENABLE_GPIO_TRIGGER`) |
+
+The MAVLink link uses hardware UART1 at 3.3 V logic. The board uses its on-board antenna by
+default; set `USE_EXTERNAL_ANTENNA 1` to use a U.FL antenna instead.
 
 All settings (pins, baud, camera name, time zone) are in [`include/config.h`](include/config.h).
 
@@ -83,9 +90,10 @@ Requirements: [VS Code](https://code.visualstudio.com/) with the
 [PlatformIO IDE](https://platformio.org/install/ide?install=vscode) extension (or PlatformIO
 Core), plus serial port access on Linux (membership of the `dialout` group and the
 [PlatformIO udev rules](https://docs.platformio.org/en/latest/core/installation/udev-rules.html)).
+The XIAO appears as `/dev/ttyACM0` (the chip's built-in USB serial/JTAG).
 
 ```sh
-pio run                 # build firmware (esp32dev)
+pio run                 # build firmware (XIAO ESP32-C6)
 pio run -t upload       # flash
 pio device monitor      # serial log, 115200 baud
 pio test -e native      # host unit tests for the location packet encoder
@@ -98,6 +106,6 @@ pio test -e native      # host unit tests for the location packet encoder
 | `include/config.h` | Pins, baud, camera name, time zone, intervals |
 | `src/main.cpp` | Main loop: connection state machine, trigger handling, LEDs |
 | `src/sony_camera.*` | BLE scan, pairing, shutter (`FF00`) and location (`DD00`) services |
-| `src/mavlink_link.*` | UART2 MAVLink task: heartbeat, GPS/time parsing, trigger commands |
+| `src/mavlink_link.*` | UART1 MAVLink task: heartbeat, GPS/time parsing, trigger commands |
 | `lib/sony_protocol/` | Hardware-independent location packet encoder and UTC conversion |
 | `test/` | Native unit tests (checked against the reference packet from the protocol docs) |

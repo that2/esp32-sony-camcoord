@@ -1,7 +1,8 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // Project configuration. Everything that is board-, camera- or site-specific
-// lives here.
+// lives here. Target board: Seeed Studio XIAO ESP32-C6 (pin names D0..D10
+// are the labels printed on the board).
 // ---------------------------------------------------------------------------
 
 // --- Camera / BLE ----------------------------------------------------------
@@ -14,14 +15,15 @@
 #define BLE_SCAN_SECONDS 5
 
 // --- Status LEDs -------------------------------------------------------------
-#define NEOPIXEL_PIN 4
+#define NEOPIXEL_PIN D0  // GPIO0
 #define NEOPIXEL_COUNT 8
 #define NEOPIXEL_BRIGHTNESS 80
 
 // --- MAVLink (ArduPilot telemetry port) -------------------------------------
-// ESP32 UART2. Wire FC TX -> ESP32 RX pin, FC RX -> ESP32 TX pin, common GND.
-#define MAVLINK_UART_RX_PIN 16
-#define MAVLINK_UART_TX_PIN 17
+// Hardware UART1 on the XIAO's RX/TX pads.
+// Wire FC TX -> D7 (RX), FC RX -> D6 (TX), and a common GND. 3.3 V logic.
+#define MAVLINK_UART_RX_PIN D7  // GPIO17
+#define MAVLINK_UART_TX_PIN D6  // GPIO16
 #define MAVLINK_BAUD 57600
 // Component ID this device uses on the MAVLink network (100 = MAV_COMP_ID_CAMERA).
 #define MAVLINK_COMPONENT_ID 100
@@ -43,4 +45,8 @@
 // Rising edge on this pin also fires the shutter (e.g. ArduPilot relay/servo
 // camera trigger). Disabled by default: triggering is done over MAVLink.
 #define ENABLE_GPIO_TRIGGER 0
-#define TRIGGER_PIN 13
+#define TRIGGER_PIN D1  // GPIO1
+
+// --- Antenna ------------------------------------------------------------------
+// 0 = on-board ceramic antenna, 1 = external antenna on the U.FL connector.
+#define USE_EXTERNAL_ANTENNA 0

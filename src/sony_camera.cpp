@@ -60,8 +60,11 @@ class SecurityCallbacks : public BLESecurityCallbacks {
   }
   bool onSecurityRequest() override { return true; }
   bool onConfirmPIN(uint32_t) override { return true; }
-  void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override {
-    Serial.printf("BLE: pairing %s\n", cmpl.success ? "success" : "FAILED");
+  // NimBLE (ESP32-C6): called on success and failure; status 0 = success.
+  void onAuthenticationComplete(ble_gap_conn_desc* desc, int status) override {
+    Serial.printf("BLE: pairing %s (status %d, bonded %d)\n",
+                  status == 0 ? "success" : "FAILED", status,
+                  desc ? desc->sec_state.bonded : 0);
   }
 };
 
@@ -78,7 +81,11 @@ void SonyCamera::begin(const char* deviceName, const char* cameraName) {
   cameraName_ = cameraName;
 
   BLEDevice::init(deviceName);
-  BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT);
+  // Bond with "Just Works" pairing (the camera shows no PIN), like the phone
+  // app does. Keys are stored in NVS, so pairing happens only once.
+  BLESecurity::setCapability(ESP_IO_CAP_NONE);
+  BLESecurity::setAuthenticationMode(true /*bond*/, false /*mitm*/,
+                                     true /*secure connections*/);
   BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
 
   BLEScan* scan = BLEDevice::getScan();
@@ -103,8 +110,7 @@ void SonyCamera::handleAdvertisement(BLEAdvertisedDevice& dev) {
   Serial.printf("BLE: found device: %s\n", dev.getName().c_str());
   if (dev.getName() != cameraName_) return;
 
-  memcpy(address_, *dev.getAddress().getNative(), sizeof(address_));
-  addressType_ = dev.getAddressType();
+  address_ = dev.getAddress();  // carries the address type as well
   found_ = true;
   dev.getScan()->stop();
   scanning_ = false;
@@ -122,8 +128,8 @@ void SonyCamera::handleDisconnect() {
 bool SonyCamera::connect() {
   found_ = false;  // next attempt starts with a fresh scan
   // A fresh client per connection: BLEClient caches discovered services and
-  // cannot clear them, so reusing it would keep stale objects. The previous
-  // client is already unregistered by its disconnect event and safe to free.
+  // cannot clear them, so reusing it would keep stale objects. Deleting a
+  // disconnected client is safe (its destructor waits for the disconnect).
   if (client_ && !client_->isConnected()) {
     delete client_;
     client_ = nullptr;
@@ -133,15 +139,20 @@ bool SonyCamera::connect() {
     client_->setClientCallbacks(&s_clientCallbacks);
   }
 
-  BLEAddress addr(address_);
-  Serial.printf("BLE: connecting to %s\n", addr.toString().c_str());
-  if (!client_->connect(addr, addressType_)) {
+  Serial.printf("BLE: connecting to %s\n", address_.toString().c_str());
+  if (!client_->connect(address_)) {
     Serial.println("BLE: connect failed");
     return false;
   }
   // Larger MTU lets the 95-byte location packet go out in one write
   // (the stack falls back to a long write otherwise).
   client_->setMTU(128);
+  // Encrypt the link (pairs on first use, reuses the bond afterwards). The
+  // camera's services require it.
+  if (!client_->secureConnection()) {
+    Serial.println("BLE: encryption/pairing failed - is the camera in "
+                   "pairing mode?");
+  }
 
   BLERemoteService* remote = client_->getService(REMOTE_SERVICE_UUID);
   if (!remote || !setupRemoteControl(remote)) {
@@ -190,8 +201,8 @@ void SonyCamera::setupLocation(BLERemoteService* svc) {
   // DD21 byte 4 bit 1: camera wants time-zone + DST offsets in each packet.
   locNeedsTimezone_ = true;
   if (config && config->canRead()) {
-    std::string cfg = config->readValue();
-    if (cfg.size() > 4) locNeedsTimezone_ = (cfg[4] & 0x02) != 0;
+    String cfg = config->readValue();
+    if (cfg.length() > 4) locNeedsTimezone_ = (cfg[4] & 0x02) != 0;
   }
 
   // Newer firmware: lock the location endpoint and enable updates.

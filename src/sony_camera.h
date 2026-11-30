@@ -41,8 +41,7 @@ class SonyCamera {
 
   const char* cameraName_ = nullptr;
   BLEClient* client_ = nullptr;
-  esp_bd_addr_t address_ = {};
-  esp_ble_addr_type_t addressType_ = BLE_ADDR_TYPE_PUBLIC;
+  BLEAddress address_;
 
   BLERemoteCharacteristic* remoteCommand_ = nullptr;  // FF01
   BLERemoteCharacteristic* locWrite_ = nullptr;       // DD11

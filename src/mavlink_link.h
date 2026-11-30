@@ -1,5 +1,5 @@
 #pragma once
-// MAVLink link to an ArduPilot flight controller over UART2.
+// MAVLink link to an ArduPilot flight controller over UART1.
 //
 // Runs in its own FreeRTOS task so the UART is drained continuously, even
 // while the main loop is blocked in a BLE connect or write.

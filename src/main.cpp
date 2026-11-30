@@ -1,4 +1,4 @@
-// ESP32 BLE remote + geotagger for Sony cameras (ZV-1F).
+// ESP32-C6 (Seeed XIAO) BLE remote + geotagger for Sony cameras (ZV-1F).
 //
 // - Fires the shutter on MAVLink trigger commands from an ArduPilot FC.
 // - Streams the FC's GPS position/time to the camera's location service so
@@ -84,7 +84,14 @@ void updateLed() {
 }  // namespace
 
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(115200);  // USB serial (console)
+
+#if USE_EXTERNAL_ANTENNA
+  // XIAO ESP32-C6 RF switch: the board variant selects the on-board antenna
+  // at boot; GPIO14 (WIFI_ANT_CONFIG) HIGH switches to the U.FL connector.
+  pinMode(WIFI_ANT_CONFIG, OUTPUT);
+  digitalWrite(WIFI_ANT_CONFIG, HIGH);
+#endif
   pixels.begin();
   pixels.setBrightness(NEOPIXEL_BRIGHTNESS);
   updateLed();
