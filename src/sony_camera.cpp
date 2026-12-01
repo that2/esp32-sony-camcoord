@@ -179,18 +179,30 @@ bool SonyCamera::connect() {
     client_->setClientCallbacks(&s_clientCallbacks);
   }
 
+  // The library keeps a global "security started" flag that is not always
+  // cleared after a failed attempt; a stale flag makes secureConnection()
+  // skip pairing and wait forever.
+  BLESecurity::resetSecurity();
+
   Serial.printf("BLE: connecting to %s\n", address_.toString().c_str());
   if (!client_->connect(address_)) {
     Serial.println("BLE: connect failed");
     return false;
   }
-  // Larger MTU lets the 95-byte location packet go out in one write
-  // (the stack falls back to a long write otherwise).
-  client_->setMTU(128);
-  // No explicit secureConnection() here: the camera starts pairing itself
-  // (as with the original Bluedroid firmware), and the BLE library pairs
-  // automatically when a characteristic reports insufficient encryption.
-  // Initiating it from our side too made the camera drop the link (rc=531).
+
+  // Encrypt/pair immediately, before any other traffic (no MTU exchange, no
+  // service discovery) - this is what the original Bluedroid firmware did
+  // (it requested encryption on the connect event). Pairing started after
+  // GATT activity made the ZV-1F drop the link. First time: camera must be
+  // on its Bluetooth "Pairing" screen; afterwards the stored bond is reused.
+  // No MTU change: 95-byte location writes are split automatically.
+  Serial.println("BLE: requesting encryption / pairing...");
+  if (!client_->secureConnection()) {
+    Serial.println("BLE: pairing/encryption FAILED");
+    if (client_->isConnected()) client_->disconnect();
+    return false;
+  }
+  Serial.println("BLE: link encrypted");
 
   BLERemoteService* remote = client_->getService(REMOTE_SERVICE_UUID);
   if (!remote || !setupRemoteControl(remote)) {
