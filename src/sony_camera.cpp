@@ -142,6 +142,15 @@ void SonyCamera::begin(const char* deviceName, const char* cameraName) {
   BLESecurity::setCapability(ESP_IO_CAP_KBDISP);
   BLESecurity::setAuthenticationMode(true /*bond*/, true /*mitm*/,
                                      true /*secure connections*/);
+
+  // Publish the standard GAP service (Device Name). During pairing the
+  // camera reads our Device Name (Read By Type 0x2A00) before answering the
+  // Pairing Request; with no GATT server NimBLE has no attributes at all,
+  // answers "Attribute Not Found", and the camera stalls until the 30 s SMP
+  // timeout (seen with the nRF sniffer). Bluedroid always publishes it.
+  // Creating + starting a server registers GAP/GATT and sets the name; no
+  // advertising is started.
+  BLEDevice::createServer()->start();
 #endif
   BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
 
