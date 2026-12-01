@@ -77,12 +77,22 @@ class ClientCallbacks : public BLEClientCallbacks {
 
 // Accept any pairing request from the camera.
 class SecurityCallbacks : public BLESecurityCallbacks {
-  uint32_t onPassKeyRequest() override { return 123456; }
-  void onPassKeyNotify(uint32_t pass_key) override {
-    Serial.printf("BLE: passkey notify %u\n", pass_key);
+  uint32_t onPassKeyRequest() override {
+    Serial.println("BLE: pairing - passkey requested, answering 123456");
+    return 123456;
   }
-  bool onSecurityRequest() override { return true; }
-  bool onConfirmPIN(uint32_t) override { return true; }
+  void onPassKeyNotify(uint32_t pass_key) override {
+    Serial.printf("BLE: pairing - passkey to show: %06u\n", pass_key);
+  }
+  bool onSecurityRequest() override {
+    Serial.println("BLE: pairing - security request from camera, accepting");
+    return true;
+  }
+  bool onConfirmPIN(uint32_t pin) override {
+    Serial.printf("BLE: pairing - numeric comparison %06u, accepting "
+                  "(confirm on the camera)\n", pin);
+    return true;
+  }
   // NimBLE (ESP32-C6): called on success and failure; status 0 = success.
   void onAuthenticationComplete(ble_gap_conn_desc* desc, int status) override {
     Serial.printf("BLE: pairing %s (status %d, bonded %d)\n",
@@ -104,10 +114,14 @@ void SonyCamera::begin(const char* deviceName, const char* cameraName) {
   cameraName_ = cameraName;
 
   BLEDevice::init(deviceName);
-  // Bond with "Just Works" pairing (the camera shows no PIN), like the phone
-  // app does. Keys are stored in NVS, so pairing happens only once.
-  BLESecurity::setCapability(ESP_IO_CAP_NONE);
-  BLESecurity::setAuthenticationMode(true /*bond*/, false /*mitm*/,
+  // Mirror the security the original (Bluedroid) firmware offered: keyboard
+  // + display capability with MITM protection and bonding. The camera has a
+  // screen and an OK button, so this leads to numeric-comparison pairing,
+  // which we auto-accept (onConfirmPIN). "Just Works" (no I/O, no MITM) was
+  // rejected by the ZV-1F: it dropped the link without an SMP error.
+  // Keys are stored in NVS, so pairing happens only once.
+  BLESecurity::setCapability(ESP_IO_CAP_KBDISP);
+  BLESecurity::setAuthenticationMode(true /*bond*/, true /*mitm*/,
                                      true /*secure connections*/);
   BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
 
@@ -129,7 +143,9 @@ void SonyCamera::startScan(uint32_t seconds) {
 }
 
 void SonyCamera::handleAdvertisement(BLEAdvertisedDevice& dev) {
-  if (found_ || !dev.haveName()) return;
+  // Ignore late results: the scan stops asynchronously, and a stray callback
+  // must not overwrite address_ while connect() is using it.
+  if (found_ || !scanning_ || !dev.haveName()) return;
   Serial.printf("BLE: found device: %s\n", dev.getName().c_str());
   if (dev.getName() != cameraName_) return;
 
