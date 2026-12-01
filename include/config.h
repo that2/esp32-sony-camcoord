@@ -1,8 +1,9 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // Project configuration. Everything that is board-, camera- or site-specific
-// lives here. Target board: Seeed Studio XIAO ESP32-C6 (pin names D0..D10
-// are the labels printed on the board).
+// lives here. Boards: ESP32 DevKit V1 (env esp32dev, Bluedroid BLE - the one
+// the ZV-1F pairs with) and Seeed XIAO ESP32-C6 (env xiao_esp32c6, NimBLE -
+// pairing with the ZV-1F not working yet).
 // ---------------------------------------------------------------------------
 
 // --- Camera / BLE ----------------------------------------------------------
@@ -15,15 +16,25 @@
 #define BLE_SCAN_SECONDS 5
 
 // --- Status LEDs -------------------------------------------------------------
-#define NEOPIXEL_PIN D0  // GPIO0
+#if CONFIG_IDF_TARGET_ESP32C6
+#define NEOPIXEL_PIN D0  // XIAO D0 = GPIO0
+#else
+#define NEOPIXEL_PIN 4  // DevKit V1: GPIO4 (as in the original firmware)
+#endif
 #define NEOPIXEL_COUNT 8
 #define NEOPIXEL_BRIGHTNESS 80
 
 // --- MAVLink (ArduPilot telemetry port) -------------------------------------
-// Hardware UART1 on the XIAO's RX/TX pads.
-// Wire FC TX -> D7 (RX), FC RX -> D6 (TX), and a common GND. 3.3 V logic.
+// Wire FC TX -> ESP32 RX, FC RX -> ESP32 TX, and a common GND. 3.3 V logic.
+#if CONFIG_IDF_TARGET_ESP32C6
+// XIAO: hardware UART1 on the RX/TX pads.
 #define MAVLINK_UART_RX_PIN D7  // GPIO17
 #define MAVLINK_UART_TX_PIN D6  // GPIO16
+#else
+// DevKit V1: hardware UART2 on the pins labelled RX2 / TX2.
+#define MAVLINK_UART_RX_PIN 16  // RX2
+#define MAVLINK_UART_TX_PIN 17  // TX2
+#endif
 #define MAVLINK_BAUD 57600
 // Component ID this device uses on the MAVLink network (100 = MAV_COMP_ID_CAMERA).
 #define MAVLINK_COMPONENT_ID 100
@@ -48,5 +59,5 @@
 #define TRIGGER_PIN D1  // GPIO1
 
 // --- Antenna ------------------------------------------------------------------
-// 0 = on-board ceramic antenna, 1 = external antenna on the U.FL connector.
+// XIAO ESP32-C6 only. 0 = on-board antenna, 1 = U.FL connector.
 #define USE_EXTERNAL_ANTENNA 0

@@ -6,9 +6,11 @@ driven by an **ArduPilot** flight controller over MAVLink.
 - **Trigger:** the ESP32 appears as a MAVLink camera component and fires the shutter on
   `MAV_CMD_DO_DIGICAM_CONTROL` (what ArduPilot sends with `CAM1_TYPE = 5`) or
   `MAV_CMD_IMAGE_START_CAPTURE` (single image).
-- **Geotagging:** the flight controller's GPS position and UTC time (`GPS_RAW_INT`, with
-  `SYSTEM_TIME` as a time fallback) are pushed to the camera's BLE location service once a
-  second, so the camera writes them into each photo's EXIF. This is the approach from the
+- **Geotagging and clock sync:** the flight controller's GPS position and UTC time
+  (`GPS_RAW_INT`, with `SYSTEM_TIME` as a time fallback) are pushed to the camera's BLE
+  location service once a second. The camera writes the position into each photo's EXIF
+  (2D: latitude/longitude, no altitude), and the GPS time keeps the camera's clock in sync with
+  the flight controller. This is the approach from the
   [CamCoord](https://www.instructables.com/CamCoord-Dedicated-Geotagging-for-Sony-Cameras/)
   project, ported to ESP32/Arduino.
 
@@ -18,9 +20,29 @@ Based on [coral/freemote](https://github.com/coral/freemote) (remote-control pro
 
 ## Hardware
 
-Board: **Seeed Studio XIAO ESP32-C6**. It uses Arduino core 3.x through the
-[pioarduino](https://github.com/pioarduino/platform-espressif32) PlatformIO platform; the
-BLE library runs on the NimBLE stack on this chip.
+Two boards are supported, both built with Arduino core 3.x through the
+[pioarduino](https://github.com/pioarduino/platform-espressif32) PlatformIO platform:
+
+| Board | PlatformIO env | BLE stack | Status with the ZV-1F |
+|---|---|---|---|
+| ESP32 DevKit V1 (classic ESP32) | `esp32dev` (default) | Bluedroid | **Works:** pairing, shutter, geotag |
+| Seeed XIAO ESP32-C6 | `xiao_esp32c6` | NimBLE | Camera refuses pairing (drops the link) |
+
+In Arduino core 3.x only the classic ESP32 uses Bluedroid; all newer chips (C3, C6, S3, ...)
+use NimBLE.
+
+### ESP32 DevKit V1 wiring
+
+| DevKit pin | Connects to |
+|---|---|
+| RX2 (GPIO16) | FC telemetry port **TX** |
+| TX2 (GPIO17) | FC telemetry port **RX** |
+| GND | FC GND |
+| GPIO4 | NeoPixel strip DIN (8 LEDs) |
+
+MAVLink uses hardware UART2 at 3.3 V logic. The board appears as `/dev/ttyUSB0`.
+
+### XIAO ESP32-C6 wiring
 
 | XIAO pin | GPIO | Connects to |
 |---|---|---|
@@ -30,8 +52,8 @@ BLE library runs on the NimBLE stack on this chip.
 | D0 | 0 | NeoPixel strip DIN (8 LEDs) |
 | D1 | 1 | Optional hardware trigger input (off by default; see `ENABLE_GPIO_TRIGGER`) |
 
-The MAVLink link uses hardware UART1 at 3.3 V logic. The board uses its on-board antenna by
-default; set `USE_EXTERNAL_ANTENNA 1` to use a U.FL antenna instead.
+MAVLink uses hardware UART1. The board appears as `/dev/ttyACM0`. It uses its on-board antenna
+by default; set `USE_EXTERNAL_ANTENNA 1` to use a U.FL antenna instead.
 
 All settings (pins, baud, camera name, time zone) are in [`include/config.h`](include/config.h).
 
@@ -63,26 +85,37 @@ action all go through ArduPilot's camera library, which forwards them to the ESP
 command is answered with `COMMAND_ACK`; the answer is `TEMPORARILY_REJECTED` while the camera
 is not connected, and those triggers are dropped rather than queued.
 
-## Camera setup
+## Camera setup (ZV-1F)
 
-1. Enable **Bluetooth** and **Bluetooth Rmt Ctrl** on the camera, and open the pairing screen
-   the first time.
-2. Turn on **Location Info. Link** in the camera menu. Some models only let you turn it on
-   after pairing with Sony's phone app once.
-3. The camera's time zone is set from `CAMERA_TZ_OFFSET_MIN` / `CAMERA_DST_OFFSET_MIN` in
-   `config.h` when the camera asks for it (the default is UTC-6). Change these for where you
-   fly.
+1. **Pair (first time only):** on the camera, go to MENU → Bluetooth → **Pairing** (the
+   camera shows "perform pairing from the device to be connected"), then reset the ESP32.
+   The pairing is stored on both sides, so later connections happen automatically.
+2. **Turn on Bluetooth Rmt Ctrl.** This is only possible after pairing. Until it is on, the
+   camera connects and accepts location data but **ignores shutter commands**.
+3. **Location Info. Link** must be on for geotagging. If your camera has the *Auto Time
+   Correction* / *Auto Area Adjustment* options under the location settings, turn them on: they
+   let the camera set its clock and time zone from the GPS time the ESP32 sends.
+4. The time zone sent to the camera comes from `CAMERA_TZ_OFFSET_MIN` /
+   `CAMERA_DST_OFFSET_MIN` in `config.h` (the default is UTC-6, Guatemala). Change these for
+   where you fly.
 
-> **Not yet verified on hardware:** that the ZV-1F exposes the location service (`DD00`). The
-> serial log reports this on connect: `CAM: location service ready` means it does, and
-> `CAM: no location service (DD00)` means it doesn't (the shutter still works either way).
+For a bench test without the flight controller, type `t` in the serial monitor to take a
+picture once the log shows `CAM: Camera ready`.
+
+### What the camera records (verified on a ZV-1F)
+
+- `GPSLatitude` / `GPSLongitude`, `GPSDateStamp` / `GPSTimeStamp` (UTC), datum WGS-84.
+- `GPSMeasureMode = 2`: a **2D** fix with **no altitude**. The Sony protocol has no altitude
+  field. To add altitude and the exact trigger positions after a flight, use Mission
+  Planner's *Geo ref images* tool with the flight log (`CAM` messages); the synced camera
+  clock makes the photo timestamps line up with the log.
+- The camera keeps using the **last location it received**. A photo taken after location
+  updates stop (for example after a GPS loss) is still tagged with that last position.
 
 ### Accuracy note
 
-The camera tags each photo with the **last position it received**. A fresh fix is pushed
-right before every shot, but GPS arrives at only 2 Hz, so on a moving aircraft the EXIF
-position can lag the true position by up to about 0.5 s of travel. That is fine for photo
-cataloguing, but use ArduPilot's own camera log (`CAM` messages) for survey-grade work.
+A fresh fix is pushed right before every shot, but GPS arrives at only 2 Hz, so on a moving
+aircraft the EXIF position can lag the true position by up to about 0.5 s of travel.
 
 ## Development
 
@@ -90,11 +123,12 @@ Requirements: [VS Code](https://code.visualstudio.com/) with the
 [PlatformIO IDE](https://platformio.org/install/ide?install=vscode) extension (or PlatformIO
 Core), plus serial port access on Linux (membership of the `dialout` group and the
 [PlatformIO udev rules](https://docs.platformio.org/en/latest/core/installation/udev-rules.html)).
-The XIAO appears as `/dev/ttyACM0` (the chip's built-in USB serial/JTAG).
+The DevKit V1 appears as `/dev/ttyUSB0`, and the XIAO as `/dev/ttyACM0`.
 
 ```sh
-pio run                 # build firmware (XIAO ESP32-C6)
-pio run -t upload       # flash
+pio run                 # build firmware (ESP32 DevKit V1)
+pio run -e xiao_esp32c6 # build for the XIAO ESP32-C6
+pio run -t upload       # flash (DevKit)
 pio device monitor      # serial log, 115200 baud
 pio test -e native      # host unit tests for the location packet encoder
 ```
@@ -106,6 +140,6 @@ pio test -e native      # host unit tests for the location packet encoder
 | `include/config.h` | Pins, baud, camera name, time zone, intervals |
 | `src/main.cpp` | Main loop: connection state machine, trigger handling, LEDs |
 | `src/sony_camera.*` | BLE scan, pairing, shutter (`FF00`) and location (`DD00`) services |
-| `src/mavlink_link.*` | UART1 MAVLink task: heartbeat, GPS/time parsing, trigger commands |
+| `src/mavlink_link.*` | MAVLink task (UART2 on the DevKit, UART1 on the XIAO): heartbeat, GPS/time parsing, trigger commands |
 | `lib/sony_protocol/` | Hardware-independent location packet encoder and UTC conversion |
 | `test/` | Native unit tests (checked against the reference packet from the protocol docs) |

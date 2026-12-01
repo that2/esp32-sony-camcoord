@@ -39,6 +39,29 @@ void locationStatusNotify(BLERemoteCharacteristic*, uint8_t* data,
   }
 }
 
+// Sony manufacturer data: 2D 01 (Sony) 03 00 (camera), protocol version,
+// model code, then 3-byte status groups [type, bitmap, unused] (see
+// PROTOCOL_EN.md). Type 0x22 = pairing / location-sync status.
+void logCameraStatus(BLEAdvertisedDevice& dev) {
+  if (!dev.haveManufacturerData()) return;
+  String md = dev.getManufacturerData();
+  const uint8_t* d = (const uint8_t*)md.c_str();
+  const size_t n = md.length();
+  Serial.print("CAM: advertised data: ");
+  printHex(d, n);
+  Serial.println();
+  for (size_t i = 8; i + 1 < n; i += 3) {
+    if (d[i] == 0x00) break;
+    if (d[i] == 0x22) {
+      const uint8_t b = d[i + 1];
+      Serial.printf(
+          "CAM: status 0x22=%02X: pairing supported=%d, paired=%d, "
+          "location sync supported=%d, location sync enabled=%d\n",
+          b, !!(b & 0x80), !!(b & 0x40), !!(b & 0x20), !!(b & 0x10));
+    }
+  }
+}
+
 class ScanCallbacks : public BLEAdvertisedDeviceCallbacks {
   void onResult(BLEAdvertisedDevice dev) override {
     if (s_camera) s_camera->handleAdvertisement(dev);
@@ -54,18 +77,36 @@ class ClientCallbacks : public BLEClientCallbacks {
 
 // Accept any pairing request from the camera.
 class SecurityCallbacks : public BLESecurityCallbacks {
-  uint32_t onPassKeyRequest() override { return 123456; }
-  void onPassKeyNotify(uint32_t pass_key) override {
-    Serial.printf("BLE: passkey notify %u\n", pass_key);
+  uint32_t onPassKeyRequest() override {
+    Serial.println("BLE: pairing - passkey requested, answering 123456");
+    return 123456;
   }
-  bool onSecurityRequest() override { return true; }
-  bool onConfirmPIN(uint32_t) override { return true; }
+  void onPassKeyNotify(uint32_t pass_key) override {
+    Serial.printf("BLE: pairing - passkey to show: %06u\n", pass_key);
+  }
+  bool onSecurityRequest() override {
+    Serial.println("BLE: pairing - security request from camera, accepting");
+    return true;
+  }
+  bool onConfirmPIN(uint32_t pin) override {
+    Serial.printf("BLE: pairing - numeric comparison %06u, accepting "
+                  "(confirm on the camera)\n", pin);
+    return true;
+  }
+#if defined(CONFIG_BLUEDROID_ENABLED)
+  // Bluedroid (classic ESP32).
+  void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override {
+    Serial.printf("BLE: pairing %s (reason 0x%02X)\n",
+                  cmpl.success ? "success" : "FAILED", cmpl.fail_reason);
+  }
+#else
   // NimBLE (ESP32-C6): called on success and failure; status 0 = success.
   void onAuthenticationComplete(ble_gap_conn_desc* desc, int status) override {
     Serial.printf("BLE: pairing %s (status %d, bonded %d)\n",
                   status == 0 ? "success" : "FAILED", status,
                   desc ? desc->sec_state.bonded : 0);
   }
+#endif
 };
 
 ClientCallbacks s_clientCallbacks;
@@ -81,11 +122,27 @@ void SonyCamera::begin(const char* deviceName, const char* cameraName) {
   cameraName_ = cameraName;
 
   BLEDevice::init(deviceName);
-  // Bond with "Just Works" pairing (the camera shows no PIN), like the phone
-  // app does. Keys are stored in NVS, so pairing happens only once.
-  BLESecurity::setCapability(ESP_IO_CAP_NONE);
+#if defined(CONFIG_BLUEDROID_ENABLED)
+  // Classic ESP32 (Bluedroid): reproduce the original, known-working
+  // firmware - request encryption (ESP_BLE_SEC_ENCRYPT) on the connect event
+  // with the stack's default IO capability. setAuthenticationMode() is what
+  // enables security in Arduino core 3.x (and with it encrypt-on-connect).
   BLESecurity::setAuthenticationMode(true /*bond*/, false /*mitm*/,
                                      true /*secure connections*/);
+  BLESecurity::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT);
+#else
+  // ESP32-C6 (NimBLE). NOTE: the ZV-1F has so far refused every pairing
+  // attempt from this stack (drops the link, no SMP error).
+  // Mirror the security the original (Bluedroid) firmware offered: keyboard
+  // + display capability with MITM protection and bonding. The camera has a
+  // screen and an OK button, so this leads to numeric-comparison pairing,
+  // which we auto-accept (onConfirmPIN). "Just Works" (no I/O, no MITM) was
+  // rejected by the ZV-1F: it dropped the link without an SMP error.
+  // Keys are stored in NVS, so pairing happens only once.
+  BLESecurity::setCapability(ESP_IO_CAP_KBDISP);
+  BLESecurity::setAuthenticationMode(true /*bond*/, true /*mitm*/,
+                                     true /*secure connections*/);
+#endif
   BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
 
   BLEScan* scan = BLEDevice::getScan();
@@ -106,11 +163,15 @@ void SonyCamera::startScan(uint32_t seconds) {
 }
 
 void SonyCamera::handleAdvertisement(BLEAdvertisedDevice& dev) {
-  if (found_ || !dev.haveName()) return;
+  // Ignore late results: the scan stops asynchronously, and a stray callback
+  // must not overwrite address_ while connect() is using it.
+  if (found_ || !scanning_ || !dev.haveName()) return;
   Serial.printf("BLE: found device: %s\n", dev.getName().c_str());
   if (dev.getName() != cameraName_) return;
 
-  address_ = dev.getAddress();  // carries the address type as well
+  address_ = dev.getAddress();
+  addressType_ = dev.getAddressType();  // stored separately on Bluedroid
+  logCameraStatus(dev);
   found_ = true;
   dev.getScan()->stop();
   scanning_ = false;
@@ -139,20 +200,30 @@ bool SonyCamera::connect() {
     client_->setClientCallbacks(&s_clientCallbacks);
   }
 
+  // The library keeps a global "security started" flag that is not always
+  // cleared after a failed attempt; a stale flag makes secureConnection()
+  // skip pairing and wait forever.
+  BLESecurity::resetSecurity();
+
   Serial.printf("BLE: connecting to %s\n", address_.toString().c_str());
-  if (!client_->connect(address_)) {
+  if (!client_->connect(address_, addressType_)) {
     Serial.println("BLE: connect failed");
     return false;
   }
-  // Larger MTU lets the 95-byte location packet go out in one write
-  // (the stack falls back to a long write otherwise).
-  client_->setMTU(128);
-  // Encrypt the link (pairs on first use, reuses the bond afterwards). The
-  // camera's services require it.
+
+  // Encrypt/pair immediately, before any other traffic (no MTU exchange, no
+  // service discovery) - this is what the original Bluedroid firmware did
+  // (it requested encryption on the connect event). Pairing started after
+  // GATT activity made the ZV-1F drop the link. First time: camera must be
+  // on its Bluetooth "Pairing" screen; afterwards the stored bond is reused.
+  // No MTU change: 95-byte location writes are split automatically.
+  Serial.println("BLE: requesting encryption / pairing...");
   if (!client_->secureConnection()) {
-    Serial.println("BLE: encryption/pairing failed - is the camera in "
-                   "pairing mode?");
+    Serial.println("BLE: pairing/encryption FAILED");
+    if (client_->isConnected()) client_->disconnect();
+    return false;
   }
+  Serial.println("BLE: link encrypted");
 
   BLERemoteService* remote = client_->getService(REMOTE_SERVICE_UUID);
   if (!remote || !setupRemoteControl(remote)) {
@@ -170,6 +241,14 @@ bool SonyCamera::connect() {
         "shutter still works");
   }
 
+  // The camera may have dropped the link during setup (e.g. it refused to
+  // pair); the disconnect callback can fire before we get here.
+  if (!client_->isConnected()) {
+    Serial.println("BLE: camera disconnected during setup (pairing refused?)");
+    remoteCommand_ = nullptr;
+    locWrite_ = nullptr;
+    return false;
+  }
   connected_ = true;
   return true;
 }

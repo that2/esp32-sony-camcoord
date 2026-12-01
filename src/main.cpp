@@ -86,7 +86,7 @@ void updateLed() {
 void setup() {
   Serial.begin(115200);  // USB serial (console)
 
-#if USE_EXTERNAL_ANTENNA
+#if CONFIG_IDF_TARGET_ESP32C6 && USE_EXTERNAL_ANTENNA
   // XIAO ESP32-C6 RF switch: the board variant selects the on-board antenna
   // at boot; GPIO14 (WIFI_ANT_CONFIG) HIGH switches to the U.FL connector.
   pinMode(WIFI_ANT_CONFIG, OUTPUT);
@@ -113,8 +113,12 @@ void loop() {
 #if ENABLE_GPIO_TRIGGER
     gpioTrigger = false;
 #endif
+    while (Serial.available()) Serial.read();  // drop bench keys while offline
     if (camera.cameraFound()) {
-      if (camera.connect()) mav::setCameraReady(true);
+      if (camera.connect()) {
+        mav::setCameraReady(true);
+        Serial.println("CAM: Camera ready (bench command: t = take picture)");
+      }
     } else if (!camera.isScanning()) {
       camera.startScan(BLE_SCAN_SECONDS);
     }
@@ -123,6 +127,14 @@ void loop() {
   }
 
   bool trigger = mav::takeTrigger();
+  // Bench test without the flight controller: 't' in the serial monitor.
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == 't' || c == 'T') {
+      Serial.println("CAM: bench trigger");
+      trigger = true;
+    }
+  }
 #if ENABLE_GPIO_TRIGGER
   if (gpioTrigger) {
     gpioTrigger = false;

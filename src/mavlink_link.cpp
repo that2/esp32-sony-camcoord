@@ -16,9 +16,14 @@ constexpr uint32_t kGpsStaleMs = 3000;
 constexpr uint32_t kStreamRequestPeriodMs = 5000;
 constexpr int kMaxPendingTriggers = 5;
 
+#if CONFIG_IDF_TARGET_ESP32C6
 // UART1. (On the ESP32-C6, Serial2 is the low-power UART, which is fixed
 // to GPIO4/5 and cannot be routed to the RX/TX pads.)
 HardwareSerial& uart = Serial1;
+#else
+// Classic ESP32 (DevKit V1): UART2, the RX2/TX2 pins.
+HardwareSerial& uart = Serial2;
+#endif
 
 portMUX_TYPE fixMux = portMUX_INITIALIZER_UNLOCKED;
 GeoFix fix = {};
