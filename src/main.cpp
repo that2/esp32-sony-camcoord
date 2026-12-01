@@ -1,4 +1,4 @@
-// Basic camera test for the Seeed XIAO ESP32-C6 + Sony ZV-1F (no flight
+// Basic camera test: ESP32 DevKit V1 or Seeed XIAO ESP32-C6 + Sony ZV-1F (no flight
 // controller).
 //
 //  1. Scans for the camera, connects and pairs/bonds over BLE.
@@ -107,7 +107,7 @@ void setup() {
   Serial.begin(115200);  // USB serial (console)
   delay(1500);           // give the USB serial monitor time to attach
 
-#if USE_EXTERNAL_ANTENNA
+#if CONFIG_IDF_TARGET_ESP32C6 && USE_EXTERNAL_ANTENNA
   // XIAO ESP32-C6 RF switch: GPIO14 (WIFI_ANT_CONFIG) HIGH selects U.FL.
   pinMode(WIFI_ANT_CONFIG, OUTPUT);
   digitalWrite(WIFI_ANT_CONFIG, HIGH);

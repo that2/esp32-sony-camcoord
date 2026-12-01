@@ -93,12 +93,20 @@ class SecurityCallbacks : public BLESecurityCallbacks {
                   "(confirm on the camera)\n", pin);
     return true;
   }
+#if defined(CONFIG_BLUEDROID_ENABLED)
+  // Bluedroid (classic ESP32).
+  void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override {
+    Serial.printf("BLE: pairing %s (reason 0x%02X)\n",
+                  cmpl.success ? "success" : "FAILED", cmpl.fail_reason);
+  }
+#else
   // NimBLE (ESP32-C6): called on success and failure; status 0 = success.
   void onAuthenticationComplete(ble_gap_conn_desc* desc, int status) override {
     Serial.printf("BLE: pairing %s (status %d, bonded %d)\n",
                   status == 0 ? "success" : "FAILED", status,
                   desc ? desc->sec_state.bonded : 0);
   }
+#endif
 };
 
 ClientCallbacks s_clientCallbacks;
@@ -114,6 +122,17 @@ void SonyCamera::begin(const char* deviceName, const char* cameraName) {
   cameraName_ = cameraName;
 
   BLEDevice::init(deviceName);
+#if defined(CONFIG_BLUEDROID_ENABLED)
+  // Classic ESP32 (Bluedroid): reproduce the original, known-working
+  // firmware - request encryption (ESP_BLE_SEC_ENCRYPT) on the connect event
+  // with the stack's default IO capability. setAuthenticationMode() is what
+  // enables security in Arduino core 3.x (and with it encrypt-on-connect).
+  BLESecurity::setAuthenticationMode(true /*bond*/, false /*mitm*/,
+                                     true /*secure connections*/);
+  BLESecurity::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT);
+#else
+  // ESP32-C6 (NimBLE). NOTE: the ZV-1F has so far refused every pairing
+  // attempt from this stack (drops the link, no SMP error).
   // Mirror the security the original (Bluedroid) firmware offered: keyboard
   // + display capability with MITM protection and bonding. The camera has a
   // screen and an OK button, so this leads to numeric-comparison pairing,
@@ -123,6 +142,7 @@ void SonyCamera::begin(const char* deviceName, const char* cameraName) {
   BLESecurity::setCapability(ESP_IO_CAP_KBDISP);
   BLESecurity::setAuthenticationMode(true /*bond*/, true /*mitm*/,
                                      true /*secure connections*/);
+#endif
   BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
 
   BLEScan* scan = BLEDevice::getScan();
@@ -149,7 +169,8 @@ void SonyCamera::handleAdvertisement(BLEAdvertisedDevice& dev) {
   Serial.printf("BLE: found device: %s\n", dev.getName().c_str());
   if (dev.getName() != cameraName_) return;
 
-  address_ = dev.getAddress();  // carries the address type as well
+  address_ = dev.getAddress();
+  addressType_ = dev.getAddressType();  // stored separately on Bluedroid
   logCameraStatus(dev);
   found_ = true;
   dev.getScan()->stop();
@@ -185,7 +206,7 @@ bool SonyCamera::connect() {
   BLESecurity::resetSecurity();
 
   Serial.printf("BLE: connecting to %s\n", address_.toString().c_str());
-  if (!client_->connect(address_)) {
+  if (!client_->connect(address_, addressType_)) {
     Serial.println("BLE: connect failed");
     return false;
   }

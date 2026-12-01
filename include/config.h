@@ -1,7 +1,8 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // Basic camera test configuration (no flight controller).
-// Target board: Seeed Studio XIAO ESP32-C6.
+// Boards: ESP32 DevKit V1 (env esp32dev) and Seeed XIAO ESP32-C6
+// (env xiao_esp32c6).
 // ---------------------------------------------------------------------------
 
 // --- Camera / BLE ----------------------------------------------------------
@@ -14,7 +15,11 @@
 #define BLE_SCAN_SECONDS 5
 
 // --- Status LEDs -------------------------------------------------------------
-#define NEOPIXEL_PIN D0  // GPIO0
+#if CONFIG_IDF_TARGET_ESP32C6
+#define NEOPIXEL_PIN D0  // XIAO D0 = GPIO0
+#else
+#define NEOPIXEL_PIN 4  // ESP32 DevKit V1: GPIO4 (as in the original firmware)
+#endif
 #define NEOPIXEL_COUNT 8
 #define NEOPIXEL_BRIGHTNESS 80
 
@@ -28,5 +33,5 @@
 #define CAMERA_DST_OFFSET_MIN 0
 
 // --- Antenna ------------------------------------------------------------------
-// 0 = on-board ceramic antenna, 1 = external antenna on the U.FL connector.
+// XIAO ESP32-C6 only. 0 = on-board antenna, 1 = U.FL connector.
 #define USE_EXTERNAL_ANTENNA 0
