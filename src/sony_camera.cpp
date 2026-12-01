@@ -147,12 +147,10 @@ bool SonyCamera::connect() {
   // Larger MTU lets the 95-byte location packet go out in one write
   // (the stack falls back to a long write otherwise).
   client_->setMTU(128);
-  // Encrypt the link (pairs on first use, reuses the bond afterwards). The
-  // camera's services require it.
-  if (!client_->secureConnection()) {
-    Serial.println("BLE: encryption/pairing failed - is the camera in "
-                   "pairing mode?");
-  }
+  // No explicit secureConnection() here: the camera starts pairing itself
+  // (as with the original Bluedroid firmware), and the BLE library pairs
+  // automatically when a characteristic reports insufficient encryption.
+  // Initiating it from our side too made the camera drop the link (rc=531).
 
   BLERemoteService* remote = client_->getService(REMOTE_SERVICE_UUID);
   if (!remote || !setupRemoteControl(remote)) {
