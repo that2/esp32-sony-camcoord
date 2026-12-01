@@ -1,5 +1,10 @@
 # esp32-sony-camcoord
 
+> **Branch `test/basic-camera`:** a stripped-down test firmware with no flight controller. It
+> pairs with the camera over BLE and takes commands from the serial monitor: `t` takes a
+> picture, `g` sends a fixed Guatemala City location and then takes a picture (geotagged), and
+> `h` shows help. The full MAVLink version is on `feature/mavlink-geotag`.
+
 ESP32 Bluetooth LE remote and geotagger for Sony cameras (developed on a **ZV-1F**),
 driven by an **ArduPilot** flight controller over MAVLink.
 
