@@ -39,6 +39,29 @@ void locationStatusNotify(BLERemoteCharacteristic*, uint8_t* data,
   }
 }
 
+// Sony manufacturer data: 2D 01 (Sony) 03 00 (camera), protocol version,
+// model code, then 3-byte status groups [type, bitmap, unused] (see
+// PROTOCOL_EN.md). Type 0x22 = pairing / location-sync status.
+void logCameraStatus(BLEAdvertisedDevice& dev) {
+  if (!dev.haveManufacturerData()) return;
+  String md = dev.getManufacturerData();
+  const uint8_t* d = (const uint8_t*)md.c_str();
+  const size_t n = md.length();
+  Serial.print("CAM: advertised data: ");
+  printHex(d, n);
+  Serial.println();
+  for (size_t i = 8; i + 1 < n; i += 3) {
+    if (d[i] == 0x00) break;
+    if (d[i] == 0x22) {
+      const uint8_t b = d[i + 1];
+      Serial.printf(
+          "CAM: status 0x22=%02X: pairing supported=%d, paired=%d, "
+          "location sync supported=%d, location sync enabled=%d\n",
+          b, !!(b & 0x80), !!(b & 0x40), !!(b & 0x20), !!(b & 0x10));
+    }
+  }
+}
+
 class ScanCallbacks : public BLEAdvertisedDeviceCallbacks {
   void onResult(BLEAdvertisedDevice dev) override {
     if (s_camera) s_camera->handleAdvertisement(dev);
@@ -111,6 +134,7 @@ void SonyCamera::handleAdvertisement(BLEAdvertisedDevice& dev) {
   if (dev.getName() != cameraName_) return;
 
   address_ = dev.getAddress();  // carries the address type as well
+  logCameraStatus(dev);
   found_ = true;
   dev.getScan()->stop();
   scanning_ = false;
@@ -168,6 +192,14 @@ bool SonyCamera::connect() {
         "shutter still works");
   }
 
+  // The camera may have dropped the link during setup (e.g. it refused to
+  // pair); the disconnect callback can fire before we get here.
+  if (!client_->isConnected()) {
+    Serial.println("BLE: camera disconnected during setup (pairing refused?)");
+    remoteCommand_ = nullptr;
+    locWrite_ = nullptr;
+    return false;
+  }
   connected_ = true;
   return true;
 }
