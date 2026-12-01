@@ -52,6 +52,9 @@ def main():
         if not ports:
             sys.exit("No sniffer found. Is it plugged in, and is Wireshark closed?")
         port = ports[0]
+    if not os.path.exists(port):
+        sys.exit(f"{port} does not exist. Port names change when devices are re-plugged; "
+                 "check with: ls -l /dev/serial/by-id/")
     rates = UART.find_sniffer_baudrates(port)
     if not rates:
         sys.exit(f"No sniffer answering on {port}.")
