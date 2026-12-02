@@ -129,12 +129,50 @@ void handleCommandLong(const mavlink_message_t& msg) {
   }
 }
 
+// Last GPS state printed to the console (-1 = none / GPS data lost), so the
+// log shows a line only when the state changes.
+int lastGpsState = -1;
+constexpr int kGpsStateNoTime = 100;  // 3D fix but no valid UTC time yet
+
+const char* fixTypeName(uint8_t t) {
+  switch (t) {
+    case GPS_FIX_TYPE_NO_GPS: return "no GPS";
+    case GPS_FIX_TYPE_NO_FIX: return "no fix";
+    case GPS_FIX_TYPE_2D_FIX: return "2D fix";
+    case GPS_FIX_TYPE_3D_FIX: return "3D fix";
+    case GPS_FIX_TYPE_DGPS: return "DGPS fix";
+    case GPS_FIX_TYPE_RTK_FLOAT: return "RTK float";
+    case GPS_FIX_TYPE_RTK_FIXED: return "RTK fixed";
+    default: return "other fix";
+  }
+}
+
+void reportGpsState(int state, const mavlink_gps_raw_int_t& gps) {
+  if (state == lastGpsState) return;
+  lastGpsState = state;
+  if (state == kGpsStateNoTime) {
+    Serial.printf("MAV: GPS %s, %u sats, waiting for UTC time - not geotagging yet\n",
+                  fixTypeName(gps.fix_type), gps.satellites_visible);
+  } else if (gps.fix_type >= GPS_FIX_TYPE_3D_FIX) {
+    Serial.printf("MAV: GPS %s, %u sats - geotagging (%.6f, %.6f)\n",
+                  fixTypeName(gps.fix_type), gps.satellites_visible,
+                  gps.lat / 1e7, gps.lon / 1e7);
+  } else {
+    Serial.printf("MAV: GPS %s (fix_type %u), %u sats - not geotagging\n",
+                  fixTypeName(gps.fix_type), gps.fix_type,
+                  gps.satellites_visible);
+  }
+}
+
 void handleGpsRaw(const mavlink_message_t& msg) {
   mavlink_gps_raw_int_t gps;
   mavlink_msg_gps_raw_int_decode(&msg, &gps);
   const uint32_t now = millis();
   lastGpsMs = now;
-  if (gps.fix_type < GPS_FIX_TYPE_3D_FIX) return;
+  if (gps.fix_type < GPS_FIX_TYPE_3D_FIX) {
+    reportGpsState(gps.fix_type, gps);
+    return;
+  }
 
   uint64_t utc = 0;
   if (gps.time_usec >= kMinValidEpochUsec) {
@@ -142,8 +180,11 @@ void handleGpsRaw(const mavlink_message_t& msg) {
   } else if (sysTimeUsec != 0) {
     utc = sysTimeUsec + (uint64_t)(now - sysTimeRxMs) * 1000ULL;
   } else {
+    reportGpsState(kGpsStateNoTime, gps);
     return;  // position without a valid UTC time is useless to the camera
   }
+  // One state for all fixes >= 3D: they are all used the same way.
+  reportGpsState(GPS_FIX_TYPE_3D_FIX, gps);
 
   portENTER_CRITICAL(&fixMux);
   fix.latE7 = gps.lat;
@@ -212,6 +253,10 @@ void task(void*) {
     if (autopilotAlive() && now - lastGpsMs > kGpsStaleMs &&
         now - lastStreamRequest >= kStreamRequestPeriodMs) {
       lastStreamRequest = now;
+      if (lastGpsState != -1) {
+        Serial.println("MAV: GPS data lost");
+        lastGpsState = -1;  // print the state again when data returns
+      }
       Serial.println("MAV: requesting GPS_RAW_INT and SYSTEM_TIME streams");
       requestMessageInterval(MAVLINK_MSG_ID_GPS_RAW_INT,
                              MAVLINK_GPS_INTERVAL_US);
