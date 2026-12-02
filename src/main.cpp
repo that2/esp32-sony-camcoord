@@ -25,6 +25,10 @@ uint32_t lastLocationSentMs = 0;
 uint32_t lastFixSentRxMs = 0;  // rxMs of the fix last sent to the camera
 uint32_t flashUntilMs = 0;
 uint32_t currentColor = 0xFFFFFFFF;
+// After a failed connect, wait before retrying: back-to-back pairing requests
+// make the camera answer "Repeated Attempts" (SMP reason 9).
+constexpr uint32_t CONNECT_RETRY_DELAY_MS = 3000;
+uint32_t nextConnectMs = 0;
 
 #if ENABLE_GPIO_TRIGGER
 volatile bool gpioTrigger = false;
@@ -114,10 +118,15 @@ void loop() {
     gpioTrigger = false;
 #endif
     while (Serial.available()) Serial.read();  // drop bench keys while offline
-    if (camera.cameraFound()) {
+    if ((int32_t)(millis() - nextConnectMs) < 0) {
+      // waiting before the next attempt
+    } else if (camera.cameraFound()) {
       if (camera.connect()) {
         mav::setCameraReady(true);
         Serial.println("CAM: Camera ready (bench command: t = take picture)");
+      } else {
+        Serial.printf("BLE: retrying in %u s\n", (unsigned)(CONNECT_RETRY_DELAY_MS / 1000));
+        nextConnectMs = millis() + CONNECT_RETRY_DELAY_MS;
       }
     } else if (!camera.isScanning()) {
       camera.startScan(BLE_SCAN_SECONDS);
