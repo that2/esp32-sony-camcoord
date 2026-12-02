@@ -6,7 +6,7 @@ plugin) to follow every connection to one device - e.g. the camera - and writes 
 received packets to a pcap file that Wireshark / tshark can open.
 
 Example (Adafruit Bluefruit LE Sniffer on /dev/ttyUSB1, Sony ZV-1F):
-    python3 tools/ble_capture.py --address d8:10:68:18:f9:bc --out captures/xiao_fail.pcap
+    python3 tools/ble_capture.py --address AA:BB:CC:DD:EE:FF --out captures/test.pcap
 
 Stop with Ctrl+C (or --seconds). Close Wireshark first: only one program can use the
 sniffer at a time.
@@ -22,7 +22,7 @@ DEFAULT_EXTCAP_DIR = os.path.expanduser("~/.local/lib/wireshark/extcap")
 def parse_address(text, random_type):
     parts = text.replace("-", ":").split(":")
     if len(parts) != 6:
-        raise argparse.ArgumentTypeError("address must look like d8:10:68:18:f9:bc")
+        raise argparse.ArgumentTypeError("address must look like AA:BB:CC:DD:EE:FF")
     return [int(p, 16) for p in parts] + [1 if random_type else 0]
 
 

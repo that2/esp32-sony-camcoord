@@ -222,7 +222,7 @@ plugin installed (it imports its `SnifferAPI`).
 
 ```sh
 python3 tools/ble_capture.py --port /dev/serial/by-id/<sniffer> \
-    --address d8:10:68:18:f9:bc --out captures/test.pcap
+    --address AA:BB:CC:DD:EE:FF --out captures/test.pcap
 ```
 
 Captures contain device addresses; keep them out of git.
