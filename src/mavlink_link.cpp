@@ -229,7 +229,8 @@ void begin() {
              MAVLINK_UART_TX_PIN);
   // Same core as loop() but higher priority: it preempts the main loop while
   // it is blocked on BLE, and sleeps between UART polls.
-  xTaskCreatePinnedToCore(task, "mavlink", 4096, nullptr, 2, nullptr, 1);
+  // Last core: core 1 on the dual-core classic ESP32, core 0 on the single-core C6.
+  xTaskCreatePinnedToCore(task, "mavlink", 4096, nullptr, 2, nullptr, portNUM_PROCESSORS - 1);
 }
 
 bool latestFix(GeoFix& out) {
