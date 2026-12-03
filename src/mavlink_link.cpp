@@ -67,10 +67,15 @@ void requestMessageInterval(uint32_t msgId, int32_t intervalUs) {
   send(msg);
 }
 
-void sendAck(const mavlink_message_t& req, uint16_t command, uint8_t result) {
+// shotQueued: result_param2 = 1 marks an ACK for a command that actually
+// queued a picture, so FC-side scripts can log each shot from the ACK alone
+// (other DO_DIGICAM_CONTROL commands are also ACCEPTED, with result_param2 0).
+void sendAck(const mavlink_message_t& req, uint16_t command, uint8_t result,
+             bool shotQueued = false) {
   mavlink_message_t msg;
   mavlink_msg_command_ack_pack(vehicleSysId, MAVLINK_COMPONENT_ID, &msg,
-                               command, result, 0, 0, req.sysid, req.compid);
+                               command, result, 0, shotQueued ? 1 : 0,
+                               req.sysid, req.compid);
   send(msg);
 }
 
@@ -105,7 +110,7 @@ void handleCommandLong(const mavlink_message_t& msg) {
       Serial.printf("MAV: DO_DIGICAM_CONTROL from %u/%u -> %s\n", msg.sysid,
                     msg.compid, ok ? "trigger" : "rejected (camera not ready)");
       sendAck(msg, cmd.command,
-              ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_TEMPORARILY_REJECTED);
+              ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_TEMPORARILY_REJECTED, ok);
       return;
     }
     case MAV_CMD_IMAGE_START_CAPTURE: {
@@ -118,7 +123,7 @@ void handleCommandLong(const mavlink_message_t& msg) {
       Serial.printf("MAV: IMAGE_START_CAPTURE from %u/%u -> %s\n", msg.sysid,
                     msg.compid, ok ? "trigger" : "rejected (camera not ready)");
       sendAck(msg, cmd.command,
-              ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_TEMPORARILY_REJECTED);
+              ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_TEMPORARILY_REJECTED, ok);
       return;
     }
     default:
