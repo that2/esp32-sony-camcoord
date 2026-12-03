@@ -135,6 +135,9 @@ action (in Mission Planner: right-click the map → *Trigger Camera NOW*) all go
 ArduPilot's camera library, which forwards them to the ESP32. Each command is answered with
 `COMMAND_ACK`; the answer is `TEMPORARILY_REJECTED` while the camera is not connected, and
 those triggers are dropped rather than queued.
+An ACK for a command that actually took a picture has `result_param2 = 1`, so a Lua script on
+the flight controller can log each shot by watching for these ACKs (scripts cannot see the
+commands ArduPilot sends to the camera).
 
 ## Camera setup (ZV-1F)
 
